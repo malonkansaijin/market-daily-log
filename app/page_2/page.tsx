@@ -14,7 +14,12 @@ const num = (v: any): number | null => {
   if (v === null || v === undefined) return null;
   let s = String(v).trim();
   if (!s) return null;
-  s = s.replace(/,/g, "").replace(/％/g, "%").replace(/[−–]/g, "-");
+  s = s
+    .replace(/,/g, "")
+    .replace(/％/g, "%")
+    .replace(/[＋﹢]/g, "+")
+    .replace(/[－﹣−–]/g, "-");
+  if (s.startsWith("±")) s = s.slice(1);
   let mult = 1;
   if (/k$/i.test(s)) { mult = 1e3; s = s.slice(0, -1); }
   if (/m$/i.test(s)) { mult = 1e6; s = s.slice(0, -1); }
@@ -188,13 +193,45 @@ const HEADERS = [
 
 const inRange = (d?: string | null) => !!d && d >= FILTER_START && d <= FILTER_END;
 
+const arrowUpRegex = /^[↑⇑⇧↗⤴]/;
+const arrowDownRegex = /^[↓⇓⇩↘⤵]/;
+
+const toneOf = (val: any): "pos" | "neg" | null => {
+  if (val === null || val === undefined) return null;
+  const raw = String(val).trim();
+  if (!raw) return null;
+  if (raw === "上") return "pos";
+  if (raw === "下") return "neg";
+  if (arrowUpRegex.test(raw)) return "pos";
+  if (arrowDownRegex.test(raw)) return "neg";
+  const normalized = raw.replace(/[＋﹢]/g, "+").replace(/[－﹣−–]/g, "-");
+  if (raw.startsWith("±")) return "pos";
+  if (normalized.startsWith("+")) return "pos";
+  if (normalized.startsWith("-")) return "neg";
+  const numeric = num(normalized.replace(/^±/, ""));
+  if (typeof numeric === "number") return numeric > 0 ? "pos" : numeric < 0 ? "neg" : null;
+  return null;
+};
+
 const colorClass = (val: any) => {
-  if (val === null || val === undefined) return "";
-  const s = String(val).trim(); if (!s) return "";
-  if (s === "上" || s === "↑" || s.startsWith("+")) return "text-red-600";
-  if (s === "下" || s === "↓" || s.startsWith("-")) return "text-green-600";
-  const n = num(s); if (typeof n === "number") return n>0?"text-red-600":(n<0?"text-green-600":"");
+  const tone = toneOf(val);
+  if (tone === "pos") return "text-red-600";
+  if (tone === "neg") return "text-green-600";
   return "";
+};
+
+const colorStyle = (val: any): { color: string } | undefined => {
+  const tone = toneOf(val);
+  if (tone === "pos") return { color: "#dc2626" };
+  if (tone === "neg") return { color: "#15803d" };
+  return undefined;
+};
+
+const excelBorder = {
+  top: { style: "thin", color: { rgb: "FF000000" } },
+  bottom: { style: "thin", color: { rgb: "FF000000" } },
+  left: { style: "thin", color: { rgb: "FF000000" } },
+  right: { style: "thin", color: { rgb: "FF000000" } },
 };
 
 /*************************
@@ -345,11 +382,9 @@ export default function MarketDailyLogCanvas() {
 
   // Excel（色付き）
   const excelFontColor = (val: any): string | undefined => {
-    if (val === null || val === undefined) return undefined;
-    const s = String(val).trim(); if (!s) return undefined;
-    if (s === "上" || s === "↑" || s.startsWith("+")) return "FFFF0000"; // red
-    if (s === "下" || s === "↓" || s.startsWith("-")) return "FF00AA00"; // green
-    const n = num(s); if (typeof n === "number") return n>0?"FFFF0000":(n<0?"FF00AA00":undefined);
+    const tone = toneOf(val);
+    if (tone === "pos") return "FFFF0000"; // red
+    if (tone === "neg") return "FF00AA00"; // green
     return undefined;
   };
 
@@ -370,18 +405,31 @@ export default function MarketDailyLogCanvas() {
     const aoa = [HEADERS.slice(), ...data];
     const ws: any = XLSX.utils.aoa_to_sheet(aoa);
 
+    const applyExcelStyle = (cell: any, options: { color?: string; bold?: boolean } = {}) => {
+      if (!cell) return;
+      cell.s = cell.s ?? {};
+      cell.s.border = excelBorder;
+      if (options.bold) {
+        cell.s.font = { ...(cell.s.font ?? {}), bold: true };
+      }
+      if (options.color) {
+        cell.s.font = { ...(cell.s.font ?? {}), color: { rgb: options.color } };
+      }
+    };
+
     // スタイル（赤/緑 & ヘッダ太字）
     for (let R = 1; R < aoa.length; R++) {
       for (let C = 0; C < HEADERS.length; C++) {
         const addr = XLSX.utils.encode_cell({ r: R, c: C });
-        const cell = ws[addr]; if (!cell) continue;
-        const color = excelFontColor(aoa[R][C]);
-        if (color) { cell.s = { font: { color: { rgb: color } } }; }
+        const cell = ws[addr];
+        const color = excelFontColor(aoa[R][C]) ?? undefined;
+        applyExcelStyle(cell, { color });
       }
     }
     for (let C = 0; C < HEADERS.length; C++) {
       const addr = XLSX.utils.encode_cell({ r: 0, c: C });
-      const cell = ws[addr]; if (!cell) continue; cell.s = { font: { bold: true } };
+      const cell = ws[addr];
+      applyExcelStyle(cell, { bold: true });
     }
     ws["!cols"] = HEADERS.map((h: any, i: number) => ({ wch: Math.min(Math.max(String(h).length + 2, ...data.map(row => String(row[i] ?? "").length)), 40) }));
     ws["!freeze"] = { xSplit: 0, ySplit: 1 };
@@ -466,22 +514,29 @@ export default function MarketDailyLogCanvas() {
       </div>
 
       <Card className="shadow"><CardContent className="p-4">
-        <div className="flex items中心 gap-2 mb-3"><TableIcon className="w-4 h-4"/> 出力プレビュー（期間：{FILTER_START}〜{FILTER_END}）</div>
-        <div className="overflow-auto border rounded-lg">
-          <table className="min-w-[1200px] w-full text-sm">
+        <div className="flex items-center gap-2 mb-3"><TableIcon className="w-4 h-4"/> 出力プレビュー（期間：{FILTER_START}〜{FILTER_END}）</div>
+        <div className="overflow-auto rounded-lg border border-black">
+          <table className="min-w-[1200px] w-full text-sm border-collapse border border-black">
             <thead className="bg-muted/50">
               <tr>
-                {HEADERS.map(h => (<th key={h} className="px-3 py-2 text-left whitespace-nowrap">{h}</th>))}
+                {HEADERS.map(h => (<th key={h} className="px-3 py-2 text-left whitespace-nowrap border border-black">{h}</th>))}
               </tr>
             </thead>
             <tbody>
               {toTemplateRows.slice(-150).map((r, i) => (
-                <tr key={i} className="border-t">
-                  {HEADERS.map((h, j) => (
-                    <td key={j} className={`px-3 py-1 whitespace-nowrap ${colorClass((r as any)[h])}`}>
-                      {(r as any)[h] as any}
-                    </td>
-                  ))}
+                <tr key={i} className="border-b border-black">
+                  {HEADERS.map((h, j) => {
+                    const cellValue = (r as any)[h];
+                    return (
+                      <td
+                        key={j}
+                        className={`px-3 py-1 whitespace-nowrap border border-black ${colorClass(cellValue)}`}
+                        style={colorStyle(cellValue)}
+                      >
+                        {cellValue as any}
+                      </td>
+                    );
+                  })}
                 </tr>
               ))}
             </tbody>
